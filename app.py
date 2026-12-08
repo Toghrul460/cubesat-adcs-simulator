@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from itertools import product
 from typing import Sequence
 
@@ -15,8 +16,9 @@ from src.controller import ControllerConfig, ControlMode
 from src.dynamics import cube_sat
 from src.exports import mission_telemetry_csv, monte_carlo_summary_csv
 from src.math_utils import quaternion_to_dcm
-from src.scenarios import CUSTOM_SCENARIO, FAULT_SCENARIO, ISS_SCENARIO, MISSION_SCENARIOS
+from src.scenarios import CUSTOM_SCENARIO, FAULT_DEMO_CONFIG, FAULT_SCENARIO, ISS_SCENARIO, MISSION_SCENARIOS
 from src.simulator import (
+    POINTING_LIMIT_DEG,
     MonteCarloResult,
     ReferenceFrame,
     SimulationConfig,
@@ -42,6 +44,55 @@ PANEL = "#101a2b"
 GRID = "#273a52"
 FAULT = "#fb8291"
 CHART_CONFIG = {"displaylogo": False, "responsive": True}
+
+_ARCHITECTURE_SVG = """
+<svg xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="adcs-diagram-title" aria-describedby="adcs-diagram-desc"
+     viewBox="0 0 1098 137">
+  <title id="adcs-diagram-title">Closed-loop attitude determination and control</title>
+  <desc id="adcs-diagram-desc">RK4 advances true quaternion dynamics. The noisy star tracker and gyro
+  feed the MEKF attitude estimate. The PD and LQR controller commands the four-wheel pyramid and
+  magnetorquer unloading. Their torques feed back into the true dynamics.</desc>
+  <defs>
+    <marker id="adcs-arrow" viewBox="0 0 8 8" refX="7" refY="4"
+            markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L8 4L0 8Z" fill="#67e8f9"/>
+    </marker>
+  </defs>
+  <g fill="#14233a" stroke="#45617e" stroke-width="1.5">
+    <rect x="1" y="5" width="192" height="78" rx="10"/>
+    <rect x="227" y="5" width="192" height="78" rx="10"/>
+    <rect x="453" y="5" width="192" height="78" rx="10"/>
+    <rect x="679" y="5" width="192" height="78" rx="10"/>
+    <rect x="905" y="5" width="192" height="78" rx="10"/>
+  </g>
+  <g fill="none" stroke="#67e8f9" stroke-width="1.8" marker-end="url(#adcs-arrow)">
+    <path d="M199 44H221"/><path d="M425 44H447"/>
+    <path d="M651 44H673"/><path d="M877 44H899"/>
+    <path d="M1001 87V104Q1001 112 993 112H105Q97 112 97 104V87" stroke-dasharray="5 4"/>
+  </g>
+  <g fill="#ecf2ff" text-anchor="middle" font-family="system-ui, sans-serif" font-size="15" font-weight="600">
+    <text x="97" y="29">True 6-DOF<tspan x="97" dy="19">Quaternion Dynamics</tspan><tspan x="97" dy="19">(RK4)</tspan></text>
+    <text x="323" y="39">Noisy Star Tracker<tspan x="323" dy="19">&amp; Gyro Sensors</tspan></text>
+    <text x="549" y="39">MEKF<tspan x="549" dy="19">State Estimator</tspan></text>
+    <text x="775" y="29">PD / LQR Controller<tspan x="775" dy="19">+ Magnetorquer</tspan><tspan x="775" dy="19">Unloading</tspan></text>
+    <text x="1001" y="39">4-Wheel Reaction<tspan x="1001" dy="19">Wheel Pyramid</tspan></text>
+  </g>
+  <text x="549" y="132" fill="#a5b6cf" text-anchor="middle" font-family="system-ui, sans-serif" font-size="13">
+    Actuator torques feed back into the dynamics
+  </text>
+</svg>
+"""
+# The HTML sanitizer allows an image data URI and removes bare SVG elements.
+_ARCHITECTURE_SVG_DATA = b64encode(_ARCHITECTURE_SVG.encode("utf-8")).decode("ascii")
+
+_ARCHITECTURE_HTML = f"""
+<div style="overflow-x:auto" tabindex="0" aria-label="Scrollable ADCS architecture diagram">
+  <img src="data:image/svg+xml;base64,{_ARCHITECTURE_SVG_DATA}"
+       style="display:block;width:100%;min-width:710px;height:auto"
+       alt="Closed-loop ADCS. RK4 dynamics feed noisy star tracker and gyro measurements to the MEKF.
+       The PD/LQR controller drives four reaction wheels and magnetorquer unloading, returning torque to the dynamics.">
+</div>
+"""
 
 _DASHBOARD_STYLE = """
 <style>
@@ -171,6 +222,13 @@ def _apply_mission_preset() -> None:
     _set_mission_widgets(MISSION_SCENARIOS[st.session_state["mission_scenario"]])
 
 
+def _queue_fault_demo() -> None:
+    """Select the fault preset and request a run before the sidebar renders."""
+    st.session_state["mission_scenario"] = FAULT_SCENARIO
+    _set_mission_widgets(FAULT_DEMO_CONFIG)
+    st.session_state["run_fault_demo"] = True
+
+
 def _change_control_mode() -> None:
     """Restore mode-specific time and rate defaults for manual setups."""
     mode_defaults = {
@@ -286,6 +344,27 @@ def _show_metrics(result: SimulationResult) -> None:
     wheel_speed.metric("Peak wheel speed", f"{metrics.peak_wheel_rpm:,.0f} RPM")
     estimator_error.metric("MEKF estimation error", f"{result.estimation_error_deg[-1]:.3f}°")
     fault_status.metric("Fault recovery status", fault)
+
+
+def _show_reviewer_quick_start(result: SimulationResult, demo_active: bool) -> None:
+    """Explain the demonstrated feedback loop and show the measured RMS outcome."""
+    with st.container(border=True):
+        st.subheader("System Architecture & Quick-Start", anchor=False)
+        st.html(_ARCHITECTURE_HTML)
+        with st.container(horizontal=True, vertical_alignment="center"):
+            st.button(
+                "Run Fault-Recovery Benchmark Demo", key="fault-demo", type="primary",
+                icon=":material/play_arrow:", on_click=_queue_fault_demo,
+            )
+            if demo_active:
+                rms = result.metrics.steady_state_error_deg
+                passed = rms < POINTING_LIMIT_DEG
+                st.badge(
+                    f"{rms:.3f}° RMS pointing · target < {POINTING_LIMIT_DEG:g}°",
+                    color="green" if passed else "orange",
+                    icon=":material/check:" if passed else ":material/flag:",
+                )
+        st.caption("The 30 s demo uses a simulated star tracker and LEO disturbances. RW1 fails at 15 s. Play the slew below.")
 
 
 def _arrow_points(direction: FloatArray, length: float) -> FloatArray:
@@ -690,10 +769,17 @@ def main() -> None:
     st.set_page_config(page_title="CubeSat ADCS Simulator", layout="wide")
     st.markdown(_DASHBOARD_STYLE, unsafe_allow_html=True)
     config, submitted = _mission_controls()
-    if submitted or "active_mission" not in st.session_state:
+    demo_requested = st.session_state.pop("run_fault_demo", False)
+    if demo_requested or submitted or "active_mission" not in st.session_state:
+        if demo_requested:
+            config = FAULT_DEMO_CONFIG
         with st.spinner("Propagating orbit and attitude…"):
             run = run_simulation(config)
             st.session_state["active_mission"] = (run, mission_telemetry_csv(run))
+            st.session_state["fault_demo_active"] = demo_requested
+            preset = st.session_state["mission_scenario"]
+            active_preset = preset if demo_requested or config == MISSION_SCENARIOS[preset] else CUSTOM_SCENARIO
+            st.session_state["active_mission_preset"] = active_preset
 
     result, csv_data = st.session_state["active_mission"]
     active_config = result.config
@@ -705,12 +791,13 @@ def main() -> None:
         f"Disturbances {disturbance_status}"
     )
     _show_metrics(result)
+    _show_reviewer_quick_start(result, st.session_state.get("fault_demo_active", False))
     telemetry, benchmark = st.tabs(("Mission telemetry", "Monte Carlo stress test"))
     with telemetry:
         _show_telemetry(result, csv_data)
     with benchmark:
         _show_benchmark(active_config)
-    show_comments()
+    show_comments(st.session_state.get("active_mission_preset", CUSTOM_SCENARIO))
 
 
 if __name__ == "__main__":

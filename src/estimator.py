@@ -7,6 +7,8 @@ from numpy.typing import NDArray
 
 from .math_utils import (
     normalize_quaternion,
+    quaternion_angle,
+    quaternion_error,
     quaternion_multiply,
     quaternion_to_dcm,
     rotation_vector_to_quaternion,
@@ -77,7 +79,7 @@ class MEKF:
         magnetic_i: Vector,
         sun_i: Vector | None,
     ) -> Vector:
-        """Correct the attitude using the available magnetic and Sun references."""
+        """Correct attitude using available vector and star tracker measurements."""
         inertial_to_body = quaternion_to_dcm(self.q).T
         config = self._sensor_config
         observations = (
@@ -100,6 +102,14 @@ class MEKF:
             jacobian[:, :3] = _skew(predicted)
             jacobians.append(jacobian)
             variances.extend([max(noise, 1e-6) ** 2] * 3)
+        if measurement.star_tracker is not None:
+            # The shortest attitude difference is in the filter's right-local coordinates.
+            innovation = quaternion_error(measurement.star_tracker, self.q)
+            half_sine = float(np.linalg.norm(innovation[1:]))
+            angle_scale = quaternion_angle(innovation) / half_sine if half_sine > 1e-8 else 2.0
+            residuals.append(angle_scale * innovation[1:])
+            jacobians.append(np.eye(3, 6))
+            variances.extend([max(config.star_tracker_noise_rad, 1e-6) ** 2] * 3)
         if residuals:
             self._correct(np.concatenate(residuals), np.vstack(jacobians), np.diag(variances))
         return self.q.copy()

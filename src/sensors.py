@@ -1,4 +1,4 @@
-"""Seeded MEMS gyro, magnetometer, and Sun direction measurements."""
+"""Seeded gyro, magnetometer, Sun sensor, and optional star tracker."""
 
 from __future__ import annotations
 
@@ -8,7 +8,12 @@ import numpy as np
 from numpy.random import Generator
 from numpy.typing import NDArray
 
-from .math_utils import quaternion_to_dcm
+from .math_utils import (
+    normalize_quaternion,
+    quaternion_multiply,
+    quaternion_to_dcm,
+    rotation_vector_to_quaternion,
+)
 
 Vector = NDArray[np.float64]
 
@@ -23,12 +28,14 @@ class SensorConfig:
     magnetic_direction_std: float = 0.008
     sun_direction_std: float = 0.004
     initial_gyro_bias_std: float = float(np.deg2rad(0.2))
+    star_tracker_enabled: bool = False
+    star_tracker_noise_rad: float = float(np.deg2rad(0.05))
 
     def __post_init__(self) -> None:
         """Check the sensor noise specification."""
         noise = (
             self.gyro_noise_std, self.gyro_bias_walk, self.magnetic_direction_std,
-            self.sun_direction_std, self.initial_gyro_bias_std,
+            self.sun_direction_std, self.initial_gyro_bias_std, self.star_tracker_noise_rad,
         )
         if any(not np.isfinite(value) or value < 0.0 for value in noise):
             raise ValueError("Sensor noise levels must be finite and nonnegative.")
@@ -36,11 +43,12 @@ class SensorConfig:
 
 @dataclass(frozen=True)
 class SensorMeasurement:
-    """Body-frame gyro rate (rad/s), magnetic field (T), and Sun unit vector."""
+    """Body-frame sensor readings and an optional body-to-inertial quaternion."""
 
     gyro: Vector
     magnetic: Vector
     sun: Vector | None
+    star_tracker: Vector | None = None
 
 
 class SensorSuite:
@@ -49,6 +57,8 @@ class SensorSuite:
     def __init__(self, config: SensorConfig, rng: Generator) -> None:
         self.config = config
         self._rng = rng
+        # Enabling the tracker leaves the other seeded sensor noise streams intact.
+        self._star_tracker_rng = rng.spawn(1)[0] if config.star_tracker_enabled else None
         self._gyro_bias = np.zeros(3)
         if config.enabled:
             self._gyro_bias = rng.normal(0.0, config.initial_gyro_bias_std, 3)
@@ -90,4 +100,11 @@ class SensorSuite:
                 sun += self._rng.normal(0.0, config.sun_direction_std, 3)
         if sun is not None:
             sun = sun / np.linalg.norm(sun)
-        return SensorMeasurement(gyro=gyro, magnetic=magnetic, sun=sun)
+        star_tracker = None
+        if self._star_tracker_rng is not None:
+            # Model the solved attitude, with independent small rotations about body axes.
+            star_tracker = normalize_quaternion(q_true)
+            if config.enabled:
+                rotation_error = self._star_tracker_rng.normal(0.0, config.star_tracker_noise_rad, 3)
+                star_tracker = quaternion_multiply(star_tracker, rotation_vector_to_quaternion(rotation_error))
+        return SensorMeasurement(gyro=gyro, magnetic=magnetic, sun=sun, star_tracker=star_tracker)

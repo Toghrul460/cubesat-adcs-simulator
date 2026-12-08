@@ -15,7 +15,8 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from src import comment_ui, comments
-from src.comments import Comment, CommentStorageError, PostgRESTCommentStore, load_comments, save_comment
+from src.comments import ROLE_TAGS, Comment, CommentStorageError, PeerReview, PostgRESTCommentStore, load_comments, save_comment
+from src.scenarios import FAULT_SCENARIO
 
 
 def test_comments_create_utf8_file_and_preserve_plain_text(tmp_path: Path) -> None:
@@ -110,23 +111,54 @@ def test_review_submit_reuses_id_when_storage_needs_retry(monkeypatch: pytest.Mo
     """Preserve the draft after failure and clear it following a successful retry."""
     session = {
         comment_ui._NAME: "Alex",
-        comment_ui._ROLE: "Student",
+        comment_ui._ROLE: ROLE_TAGS[2],
+        comment_ui._AFFILIATION: "Example University",
+        comment_ui._PRESET: FAULT_SCENARIO,
+        comment_ui._RATING: 4,
         comment_ui._FEEDBACK: "What is the pointing bandwidth?",
     }
-    attempts: list[Comment] = []
+    attempts: list[PeerReview] = []
+    now = [100.0]
 
-    def save(comment: Comment, *, store: comments.CommentStore | None = None) -> None:
+    def save(comment: PeerReview, *, store: comments.SupabaseReviewStore | None = None) -> None:
         assert store is None
         attempts.append(comment)
         if len(attempts) == 1:
             raise CommentStorageError("Test timeout")
 
     monkeypatch.setattr(comment_ui.st, "session_state", session)
-    monkeypatch.setattr(comment_ui, "save_comment", save)
+    monkeypatch.setattr(comment_ui, "save_peer_review", save)
+    monkeypatch.setattr(comment_ui, "monotonic", lambda: now[0])
     comment_ui._submit_comment(None)
     assert session[comment_ui._NAME] == "Alex"
     assert session[comment_ui._NOTICE][0] is False
     comment_ui._submit_comment(None)
+    assert len(attempts) == 1
+    now[0] += comment_ui._DUPLICATE_WINDOW_S + 1.0
+    comment_ui._submit_comment(None)
     assert attempts[0] == attempts[1]
     assert session[comment_ui._NOTICE][0] is True
-    assert session[comment_ui._NAME] == session[comment_ui._ROLE] == session[comment_ui._FEEDBACK] == ""
+    assert session[comment_ui._NAME] == session[comment_ui._AFFILIATION] == session[comment_ui._FEEDBACK] == ""
+    assert session[comment_ui._ROLE] is None and session[comment_ui._RATING] is None
+    assert session[comment_ui._PRESET] == FAULT_SCENARIO
+
+
+def test_replayed_form_event_does_not_post_twice(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same browser form payload can arrive twice before the rerun is displayed."""
+    submitted = {
+        comment_ui._NAME: "Alex",
+        comment_ui._ROLE: ROLE_TAGS[0],
+        comment_ui._PRESET: FAULT_SCENARIO,
+        comment_ui._RATING: 5,
+        comment_ui._FEEDBACK: "The fault transient is easy to inspect.",
+    }
+    session = submitted.copy()
+    posted: list[PeerReview] = []
+    monkeypatch.setattr(comment_ui.st, "session_state", session)
+    monkeypatch.setattr(comment_ui, "monotonic", lambda: 100.0)
+    monkeypatch.setattr(comment_ui, "save_peer_review", lambda entry, *, store: posted.append(entry))
+    comment_ui._submit_comment(None)
+    session.update(submitted)
+    comment_ui._submit_comment(None)
+    assert len(posted) == 1
+    assert session[comment_ui._NAME] == ""

@@ -31,6 +31,12 @@ python -m pip install -r requirements.txt
 python -m streamlit run app.py
 ~~~
 
+## Reviewer quick start
+
+1. Start at **System Architecture & Quick-Start** to see how measurements, estimation, and actuator commands close the attitude-control loop.
+2. Select **Run Fault-Recovery Benchmark Demo**. This runs the 30-second mid-slew fault preset with 500 km environmental disturbances enabled and an idealized noisy star tracker. RW1 loses motor torque at 15 seconds. Use **Play** or the time slider to inspect the 3D slew, then compare the measured steady-state RMS pointing error with the 0.5° threshold.
+3. Under **Engineering Peer Review & Community Comments**, pick the preset you tested and leave a technical-rigor rating and brief engineering review. You can use a display name. Reviews and any affiliation or handle you supply are public.
+
 ## Mission scenarios
 
 Select a **Mission Scenario Preset** at the top of the sidebar. Review the populated controls and select **Run simulation**. Use **Play** or drag the time slider to inspect the spacecraft's attitude in Earth-centered inertial coordinates. The **Monte Carlo stress test** tab uses the most recently simulated configuration and runs 50 or 100 seeded trials.
@@ -119,7 +125,7 @@ Gravity-gradient torque uses each spacecraft's full inertia tensor. The residual
 
 ## Estimation and control
 
-- **Sensors and MEKF.** The gyro adds independent Gaussian rate noise, a random initial bias, and Brownian bias drift. Default one-axis values are 0.025°/s rate noise, 0.2°/s initial bias standard deviation, and 0.003°/s/√s bias-walk density. The magnetometer and Sun sensor add independent vector noise. The MEKF propagates the quaternion from bias-corrected gyro samples, estimates a local rotation and gyro bias with a $6\times6$ covariance, and updates from the body-frame vector residuals. It injects the correction multiplicatively, then resets the error-state covariance using the attitude correction. During eclipse it updates from the magnetic vector alone, so observability depends on geometry and motion. [Markley and Bauer, Attitude Error Representations for Kalman Filtering](https://ntrs.nasa.gov/citations/20020060647)
+- **Sensors and MEKF.** The gyro adds independent Gaussian rate noise, a random initial bias, and Brownian bias drift. Default one-axis values are 0.025°/s rate noise, 0.2°/s initial bias standard deviation, and 0.003°/s/√s bias-walk density. The magnetometer and Sun sensor add independent vector noise. The MEKF propagates the quaternion from bias-corrected gyro samples, estimates a local rotation and gyro bias with a $6\times6$ covariance, and updates from the available observations. It injects the correction multiplicatively, then resets the error-state covariance using the attitude correction. The fault-recovery demo adds a modeled star-tracker quaternion with small-angle Gaussian noise and idealized availability. The regular presets use the magnetometer and Sun sensor for correction when both are available. [Markley and Bauer, Attitude Error Representations for Kalman Filtering](https://ntrs.nasa.gov/citations/20020060647)
 - **B-dot.** The rotational field derivative is approximately $\dot B_b=-\omega\times B_b$. The damping command is $m=-k\dot B_b=+k(\omega\times B_b)$ for $k>0$, because applied torque is $m\times B_b$. The opposite sign adds rotational energy. The default gain is calibrated from the largest principal moment of inertia and can be overridden in `ControllerConfig`. Dipole limits preserve the commanded direction. Magnetic actuation damps only the instantaneous cross-field rate, so capture time depends on inertia, initial spin, and the field evolution along the orbit. [NASA attitude control reference](https://ntrs.nasa.gov/api/citations/20110007070/downloads/20110007070.pdf#page=29)
 - **Pointing.** A shortest-path quaternion PD law slews to the target. Near the target, the controller blends into a continuous-time LQR tuned for the linearized attitude-and-rate system. It accounts for the rotating nadir reference, gyroscopic terms, and wheel momentum. Four pyramid axes translate body torque into signed motor torque. Allocation uses the Moore–Penrose pseudoinverse with bounded least squares when a torque or RPM limit is active. A magnetorquer requests external momentum unloading when healthy rotor speed crosses the configured threshold. [NASA Small Spacecraft GNC](https://www.nasa.gov/smallsat-institute/sst-soa/guidance-navigation-and-control/)
 - **Fault recovery.** The simulator opens RW1's motor at precisely half the configured duration, splitting an RK4 step if necessary. The remaining three axes stay full rank. The controller recomputes allocation for those axes, while RW1 retains its spin and produces zero motor torque. The RPM plot marks its transition to coasting.
@@ -159,29 +165,39 @@ The reference run with Python 3.12 settled and passed in **100 of 100** trials. 
 
 ## Engineering Peer Review & Community Comments
 
-The review section is at the bottom of the dashboard. Enter a name, role or background, and a technical question or comment. Submitted entries are visible to dashboard visitors. The app displays the latest 30 comments.
+The review section displays the latest 30 entries, newest first. Submit a reviewer name, role, tested preset, rating from 1 to 5, and technical feedback. The affiliation or handle is optional and reviewers can post without an account.
 
-Local runs create `data/comments.json` on the first submission. This file is suitable for development and local demonstrations. Streamlit Community Cloud can discard files written to the app instance, so use a hosted backend for comments that need to persist across restarts or redeployments. [Streamlit data storage guidance](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data)
+When either Supabase setting is missing, the **Local Session Storage** mode saves to `data/comments.json`. **Cloud Database (Supabase)** keeps new reviews in PostgreSQL across Streamlit restarts and redeployments. Existing JSON reviews stay in the local file. The Supabase Free plan can pause an inactive project. [Streamlit storage guidance](https://docs.streamlit.io/develop/concepts/connections/connecting-to-data) · [Supabase Free plan](https://supabase.com/pricing)
 
-### Optional durable comments
+### Connect a free Supabase database
 
-The remote adapter supports an HTTPS PostgREST table, including Supabase. Create a `mission_comments` table with `id` as a UUID primary key, `name`, `role`, and `feedback` as required text, and `created_at` as a required `timestamptz`. Enable row-level security and give the app's database role only the `SELECT` and `INSERT` access it needs. Apply database constraints for nonblank values and maximum lengths of 60, 80, and 2,000 characters respectively. [Supabase Data API security](https://supabase.com/docs/guides/api/securing-your-api)
+1. Create a Free project in Supabase. Open **SQL Editor**, paste the contents of [`sql/supabase_schema.sql`](sql/supabase_schema.sql), and run it to create `peer_reviews` with anonymous read and submit policies. [Supabase Data API setup](https://supabase.com/docs/guides/api/quickstart)
+2. In the Supabase project's **Connect** dialog, copy the **Project URL** and **Publishable key**. A legacy `anon` key also works. Use these low-privilege keys for this public form. [Supabase API keys](https://supabase.com/docs/guides/getting-started/api-keys)
+3. In Streamlit Community Cloud, open the deployed app's **Settings → Secrets**, add the two top-level entries below, then save. Reload the app and check for **Cloud Database (Supabase)** above the review form. [Streamlit app settings](https://docs.streamlit.io/deploy/streamlit-community-cloud/manage-your-app/app-settings)
 
-Put the connection settings in `.streamlit/secrets.toml` for local runs or in the Community Cloud app's **Secrets** settings. Keep the secrets file and local comment data out of Git. If using a dedicated role JWT, add `bearer_token` alongside `api_key`. [Streamlit secrets management](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/secrets-management)
+   ~~~toml
+   SUPABASE_URL = "https://your-project.supabase.co"
+   SUPABASE_KEY = "sb_publishable_..."
+   ~~~
 
-~~~toml
-[comments]
-endpoint = "https://your-project.supabase.co/rest/v1/mission_comments"
-api_key = "your-supabase-api-key"
-# bearer_token = "your-database-role-jwt"
-~~~
+For a local run with Supabase, use the same two names in `.streamlit/secrets.toml` or your environment. Keep credentials and review data out of Git.
 
 ## Deploy on Streamlit Community Cloud
+
+For the existing deployment that tracks `main`, push this update from the repository root after running `python -m pytest`.
+
+~~~sh
+git add app.py src tests sql requirements.txt README.md AGENTS.md
+git commit -m "Add Supabase peer reviews and reviewer quick start"
+git push origin main
+~~~
+
+For a new deployment, follow these steps.
 
 1. Push the project files to a GitHub repository you administer. Include `app.py`, `src/`, `requirements.txt`, and `.streamlit/config.toml` at their current paths.
 2. Sign in to Streamlit Community Cloud and choose **Create app**. Select **Yup, I have an app**, then choose your GitHub repository and branch. Enter `app.py` as the main file path. [Open Streamlit Community Cloud](https://share.streamlit.io/)
 3. In **Advanced settings**, select Python 3.12 if you want to match the benchmark runtime. Configure comment storage there if using a hosted backend. Community Cloud installs the dependencies from `requirements.txt`.
-4. Select **Deploy**, then open the resulting `streamlit.app` URL and run a preset to confirm that it loads. Share this URL with reviewers. [Streamlit deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy)
+4. Select **Deploy**, then open the resulting `streamlit.app` URL and run a preset to confirm that it loads. In **Settings → Sharing**, select **This app is public and searchable** so reviewers can open the link without signing in. [Streamlit deployment guide](https://docs.streamlit.io/deploy/streamlit-community-cloud/deploy-your-app/deploy) · [Streamlit app sharing](https://docs.streamlit.io/deploy/streamlit-community-cloud/share-your-app)
 
 ### Self-hosting
 

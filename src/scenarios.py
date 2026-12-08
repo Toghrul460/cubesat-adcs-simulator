@@ -41,3 +41,10 @@ MISSION_SCENARIOS = MappingProxyType({
         reference_frame="sun",
     ),
 })
+
+_FAULT_PRESET = MISSION_SCENARIOS[FAULT_SCENARIO]
+FAULT_DEMO_CONFIG = replace(
+    _FAULT_PRESET,
+    include_disturbances=True,
+    sensors=replace(_FAULT_PRESET.sensors, star_tracker_enabled=True),
+)

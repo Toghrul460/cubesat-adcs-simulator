@@ -19,7 +19,7 @@ python -m src.simulator --trials 100 --seed 2026
 - `src/controller.py` owns B-dot, LQR-tuned pointing, wheel allocation, saturation, unloading, and failure state.
 - `src/simulator.py` aligns the sample clock and records truth, estimates, actuator inputs, and metrics. `app.py` consumes these results for display.
 - `src/scenarios.py` owns preset mission inputs. `src/exports.py` writes full-resolution telemetry and per-trial benchmark CSV files.
-- `src/comments.py` owns review storage with a local JSON default and an optional HTTPS database adapter. `src/comment_ui.py` owns the public review form and display.
+- `src/comments.py` owns review storage with a local JSON fallback and a Supabase REST adapter. `sql/supabase_schema.sql` defines the hosted table and its anonymous access policies. `src/comment_ui.py` owns the public review form and display.
 
 ## Conventions
 

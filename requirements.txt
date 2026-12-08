@@ -2,4 +2,5 @@ numpy>=2,<3
 scipy>=1.13,<2
 plotly>=6,<7
 streamlit>=1.52,<2
+requests>=2.32,<3
 pytest>=8,<10
